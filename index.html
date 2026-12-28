@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Mein Laden</title>
+<meta name="claude:search" content="Ein 3D-Laden-Simulator in Ego-Ansicht für Touchgeräte. Man läuft durch den Laden, holt Einnahmen auf einer gelben Fläche ab und kauft auf grünen Flächen neue Regale. Ein Tycoon-Spiel.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#22324a;--card:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--ink:#f2f5ff;--card:#232b3d}}
+html,body{margin:0;height:100%;overflow:hidden;background:#9fd8f5;font-family:Fredoka,system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{display:block}
+.box{position:fixed;background:var(--card);color:var(--ink);border-radius:14px;padding:8px 16px;box-shadow:0 4px 0 #0003}
+#geld{top:calc(10px + env(safe-area-inset-top,0px));right:12px;font-size:28px;font-weight:700}
+#neu{top:calc(10px + env(safe-area-inset-top,0px));left:12px;border:0;font:inherit;font-size:15px}
+#info{left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));width:max-content;max-width:80%;text-align:center}
+#stick{position:fixed;width:110px;height:110px;margin:-55px;border-radius:50%;border:4px solid #fff9;display:none;pointer-events:none}
+#pc{position:fixed;inset:0;display:none;background:#000a;align-items:center;justify-content:center;z-index:5}
+#fenster{width:min(640px,94vw);max-height:86%;overflow:auto;touch-action:pan-y;background:#111a2e;color:#fff;border-radius:18px;border:3px solid #3b4a6b}
+header{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:#1d2947;font-size:20px}
+#liste{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:12px}
+.karte{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:12px;border-radius:14px;background:#22325a}
+.karte i{font-size:34px;font-style:normal}
+#pc button,#auf{border:0;border-radius:10px;font:inherit;font-size:17px;padding:10px 14px;background:#22c55e;color:#06210f}
+.karte button{width:100%;margin-top:auto}
+#pc button:disabled{background:#59637d;color:#dde}
+#auf{position:fixed;display:none;left:50%;transform:translateX(-50%);bottom:calc(80px + env(safe-area-inset-bottom,0px));font-size:22px;box-shadow:0 4px 0 #0005}
+#knob{position:absolute;left:30px;top:30px;width:50px;height:50px;border-radius:50%;background:#fffd}
+</style>
+</head>
+<body>
+<div id="geld" class="box"></div>
+<button id="neu" class="box">Neu starten</button>
+<div id="info" class="box">Links ziehen: laufen. Rechts ziehen: umsehen.</div>
+<div id="pc"><div id="fenster"><header><span>🖥️ Büro-PC</span><b id="konto"></b><button id="zu">✕</button></header><div id="liste"></div></div></div>
+<button id="auf">🖥️ Computer öffnen</button>
+<div id="stick"><div id="knob"></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.THREE){$('info').textContent='3D konnte nicht geladen werden. Bitte Seite neu laden.';throw new Error('three fehlt')}
+
+/* ===== 1 Einstellungen: neue Waren und Regale hier ergänzen ===== */
+const WAREN={saft:{n:'Getränke',p:30,c:[0xff8c00,0x22c55e,0xef233c,0x2196f3],h:.42,w:.19},suess:{n:'Süßes',p:40,c:[0xff3fa4,0xffd000,0x8b3dff,0x00c2b2],h:.34,w:.26},shampoo:{n:'Shampoo',p:12,c:[0xff7aa8,0x6ac8ff],h:.45,w:.2},obst:{n:'Obst',p:9,c:[0xff5040,0xffb020,0x8ed13f],h:.25,w:.28},brot:{n:'Brot',p:11,c:[0xd99a4e,0xc27d35],h:.25,w:.5},seife:{n:'Seife',p:14,c:[0xb99cff,0x8ff0cf],h:.18,w:.3},milch:{n:'Milch',p:16,c:[0xffffff,0xbfe0ff],h:.42,w:.24},dosen:{n:'Konserven',p:20,c:[0xc9d2dc,0xff8a3d],h:.3,w:.24}};
+const REGALE=[{x:-6,z:-5,w:'shampoo'},{x:-2,z:-5,w:'obst'},{x:2,z:-5,w:'brot'},{x:-6,z:-.5,w:'seife',preis:20},{x:-2,z:-.5,w:'milch',preis:60},{x:2,z:-.5,w:'dosen',preis:120},{x:-6,z:3.5,w:'saft'},{x:-2,z:3.5,w:'suess'}];
+
+/* ===== 2 Speichern ===== */
+const KEY='meinLaden1';
+let S={geld:30,kasse:0,regale:3,neu:0,preis:0,flink:0,werbung:0,helfer:0,stuhl:0};
+try{const d=JSON.parse(localStorage.getItem(KEY));if(d)for(const k in S)if(Number.isFinite(d[k]))S[k]=d[k]}catch(e){}
+function speichern(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+
+/* ===== 3 Welt ===== */
+const scene=new THREE.Scene();
+function leinwand(w,h,f){const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'));const t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;return t}
+scene.background=leinwand(4,256,g=>{const v=g.createLinearGradient(0,0,0,256);v.addColorStop(0,'#2f86f0');v.addColorStop(.55,'#cfe6f7');g.fillStyle=v;g.fillRect(0,0,4,256)});
+scene.fog=new THREE.Fog(0xcfe0ee,28,70);
+const cam=new THREE.PerspectiveCamera(70,1,.1,200);cam.rotation.order='YXZ';
+const ren=new THREE.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,1.75));ren.outputEncoding=THREE.sRGBEncoding;
+ren.toneMapping=THREE.ACESFilmicToneMapping;ren.toneMappingExposure=1.05;
+ren.shadowMap.enabled=true;ren.shadowMap.type=THREE.PCFSoftShadowMap;document.body.appendChild(ren.domElement);
+function groesse(){ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?80:65;cam.updateProjectionMatrix()}
+addEventListener('resize',groesse);groesse();
+scene.add(new THREE.HemisphereLight(0xffffff,0xb8ab9c,.65));
+const sonne=new THREE.DirectionalLight(0xffefd8,.75);sonne.position.set(9,16,11);sonne.castShadow=true;
+sonne.shadow.mapSize.set(2048,2048);sonne.shadow.bias=-.0008;Object.assign(sonne.shadow.camera,{left:-20,right:20,top:20,bottom:-20});scene.add(sonne);
+[-4.5,4.5].forEach(x=>{const l=new THREE.PointLight(0xfff1d6,.45,14,2);l.position.set(x,2.9,0);scene.add(l)});
+const mats={},wände=[];
+{const e=new THREE.Scene();e.background=new THREE.Color(0x6b6f78);
+ [-6,0,6].forEach(x=>{const l=new THREE.Mesh(new THREE.BoxGeometry(1.2,.1,14),new THREE.MeshBasicMaterial({color:0xffffff}));l.position.set(x,5,0);e.add(l)});
+ scene.environment=new THREE.PMREMGenerator(ren).fromScene(e,.04).texture}
+const lin=c=>new THREE.Color(c).convertSRGBToLinear();
+const mat=c=>mats[c]||(mats[c]=new THREE.MeshStandardMaterial({color:lin(c),roughness:.6,metalness:.08}));
+function form(geo,m,x,y,z,eltern=scene){const o=new THREE.Mesh(geo,m.isMaterial?m:mat(m));o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;eltern.add(o);return o}
+const block=(w,h,d,c,x,y,z,e)=>form(new THREE.BoxGeometry(w,h,d),c,x,y,z,e);
+const rund=(o,u,h,c,x,y,z,e)=>form(new THREE.CylinderGeometry(o,u,h,14),c,x,y,z,e);
+const kugel=(r,c,x,y,z,e)=>form(new THREE.SphereGeometry(r,14,10),c,x,y,z,e);
+function stoff(farbe,rx,ry,art,rau=.8){const t=leinwand(256,256,g=>{g.fillStyle=farbe;g.fillRect(0,0,256,256);
+  for(let i=0;i<5000;i++){g.fillStyle=Math.random()<.5?'#0000000f':'#ffffff0f';g.fillRect(Math.random()*256,Math.random()*256,art==='holz'?40:3,art==='holz'?1:3)}
+  if(art==='fliese'){g.strokeStyle='#0004';g.lineWidth=3;g.strokeRect(0,0,256,256)}});
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=4;return new THREE.MeshStandardMaterial({map:t,roughness:rau,metalness:.05})}
+const holz=stoff('#9a6b42',1,1,'holz',.55),putz=stoff('#e9e2d4',3,1,'putz');
+function hindernis(x,z,w,d){wände.push({x,z,w:w/2,d:d/2})}
+function wand(x,z,w,d){block(w,3.2,d,putz,x,1.6,z);block(w+.04,.16,d+.04,0x5a6272,x,.08,z);hindernis(x,z,w,d)}
+const glas=new THREE.MeshStandardMaterial({color:lin(0xbfe4ff),transparent:true,opacity:.18,roughness:.05,metalness:.6});
+function fenster(x,z,w){block(w,.8,.3,putz,x,.4,z);const g=block(w,2,.05,glas,x,1.8,z);g.castShadow=false;block(w,.4,.3,0xb8432f,x,3,z);for(let i=-w/2;i<=w/2;i+=w/3)block(.08,2,.1,0x333a46,x+i,1.8,z);hindernis(x,z,w,.3)}
+
+block(70,.2,60,stoff('#55803c',30,26),0,-.32,0);
+block(18,.2,14,stoff('#f4f1ea',18,14,'fliese',.15),0,-.1,0);
+block(5,.2,7,stoff('#8a6a4c',2,5,'holz',.5),11.5,-.1,-3.5);
+block(24,.2,6,stoff('#585c63',8,2),0,-.12,11);
+wand(0,-7,18,.3);wand(-9,0,.3,14);wand(9,-5,.3,4);wand(9,3,.3,8);
+fenster(-5.5,7,7);fenster(5.5,7,7);
+wand(11.5,-7,5,.3);wand(14,-3.5,.3,7);fenster(11.5,0,5);
+// Decke mit Leuchten
+const decke=new THREE.MeshStandardMaterial({color:lin(0x34363d),emissive:lin(0x17181c)});
+[[0,0,18,14],[11.5,-3.5,5,7]].forEach(([x,z,w,d])=>{block(w,.1,d,decke,x,3.28,z).castShadow=false});
+const licht=new THREE.MeshBasicMaterial({color:0xfffbea});
+[-6.5,-2.2,2.2,6.5,11.5].forEach(x=>form(new THREE.BoxGeometry(.16,.04,x>9?6:13),licht,x,3.21,x>9?-3.5:0).castShadow=false);
+// bunte Wandstreifen
+[[0xff3f6c,2.75],[0xffc400,2.6],[0x00b8a9,2.45]].forEach(([f,y])=>{block(17.7,.14,.04,f,0,y,-6.83);block(.04,.14,13.7,f,-8.83,y,0)});
+// Büro
+block(2.4,.1,1.1,holz,11.8,.9,-5.8);[10.8,12.8].forEach(x=>block(.1,.9,.9,0x33363d,x,.45,-5.8));
+block(1.1,.66,.06,0x17191f,11.8,1.45,-6);form(new THREE.PlaneGeometry(1,.56),new THREE.MeshBasicMaterial({color:0x3fa9f5}),11.8,1.45,-5.96);
+block(.08,.2,.08,0x17191f,11.8,1.05,-6);block(.8,.04,.3,0x2b2e36,11.8,.97,-5.5);
+hindernis(11.8,-5.8,2.4,1.1);
+// Kasse
+block(1,1,2.2,holz,6,.5,3);block(1.15,.08,2.35,0x2a2d33,6,1.04,3);block(.4,.3,.45,0x17191f,6,1.23,2.6);
+hindernis(6,3,1,2.2);
+[[-8.2,6.2],[8.2,-6.2],[13.2,-1],[-8.2,-6.2]].forEach(([x,z])=>{rund(.35,.25,.55,0xb5603c,x,.28,z);[[0,.95,0,.4],[.18,1.3,.1,.28],[-.2,1.25,-.1,.3]].forEach(([a,y,b,r])=>kugel(r,0x2f7d43,x+a,y,z+b));hindernis(x,z,.7,.7)});
+[-14,-7,7,14,19].forEach((x,i)=>{const z=i%2?16:14.5;rund(.2,.3,2.4,0x6b4a2f,x,1.2,z);kugel(1.4,0x3d7a35,x,3.2,z);kugel(1,0x4c8c3f,x+.8,2.8,z)});
+
+function schild(text,farbe,x,y,z){
+  const c=document.createElement('canvas');c.width=256;c.height=80;const g=c.getContext('2d');
+  const tex=new THREE.CanvasTexture(c);tex.minFilter=THREE.LinearFilter;
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,fog:false}));
+  s.position.set(x,y,z);s.scale.set(2.2,.69,1);scene.add(s);
+  let alt;s.setze=t=>{if(t===alt)return;alt=t;g.clearRect(0,0,256,80);g.fillStyle=farbe;g.fillRect(4,8,248,64);g.fillStyle='#1d2740';g.font='700 38px Fredoka,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(t,128,42,236);tex.needsUpdate=true};
+  s.setze(text);return s}
+
+const etikett=leinwand(256,128,g=>{g.fillStyle='#fff';g.fillRect(0,0,256,128);const v=g.createLinearGradient(0,0,0,128);v.addColorStop(0,'#0000');v.addColorStop(1,'#0005');g.fillStyle=v;g.fillRect(0,0,256,128);
+  for(const x of[14,142]){g.fillStyle='#fffdf4';g.fillRect(x,38,100,56);g.fillStyle='#c62839';g.fillRect(x+8,46,84,14);g.fillStyle='#223';g.fillRect(x+16,68,68,6);g.fillRect(x+28,80,44,4)}});
+const weiss=new THREE.MeshStandardMaterial({map:etikett,roughness:.28,metalness:.15});
+function viele(geo,liste,eltern){const m=new THREE.InstancedMesh(geo,weiss,liste.length),M=new THREE.Matrix4();
+  liste.forEach(([x,y,z,f],i)=>{m.setMatrixAt(i,M.makeTranslation(x,y,z));m.setColorAt(i,lin(f))});m.receiveShadow=true;eltern.add(m)}
+function ware(g,typ,breite,tiefen){
+  const w=WAREN[typ],rundlich=!['seife','suess','brot','obst'].includes(typ),a=[],b=[],d=w.w;
+  const geo=typ==='obst'?new THREE.SphereGeometry(d/2,10,8):typ==='brot'?new THREE.CylinderGeometry(.12,.12,d,10).rotateZ(Math.PI/2):rundlich?new THREE.CylinderGeometry(d/2,d/2,w.h,10):new THREE.BoxGeometry(d,w.h,.18);
+  const h=typ==='obst'?d:typ==='brot'?.24:w.h;
+  [.25,.9,1.55].forEach((y,e)=>{let i=0;for(let x=-breite/2+d/2;x<=breite/2-d/2;x+=d+.04,i++)tiefen.forEach(z=>{
+    const f=w.c[((i/3|0)+e)%w.c.length];a.push([x,y+.04+h/2,z,f]);if(typ!=='obst'&&typ!=='brot')b.push([x,y+.04+h*.45,z,0xfff8e8])})});
+  viele(geo,a,g);
+  if(0)viele(rundlich?new THREE.CylinderGeometry(d/2+.004,d/2+.004,h*.3,10):new THREE.BoxGeometry(d+.006,h*.3,.186),b,g)}
+const aktiv=[];
+function regal(r){
+  const g=new THREE.Group(),w=WAREN[r.w];g.position.set(r.x,0,r.z);scene.add(g);aktiv.push(r);
+  block(3,1.9,.08,0xe9edf2,0,.95,-.4,g);block(3,.16,.94,w.c[0],0,.1,0,g);block(3,.2,.1,w.c[0],0,2,-.4,g);
+  [-1.5,1.5].forEach(x=>block(.07,1.9,.9,0xdfe4ea,x,.95,0,g));
+  [.25,.9,1.55].forEach(y=>{block(2.95,.06,.85,0xf7f7f7,0,y,0,g);block(2.95,.07,.02,w.c[1],0,y,.435,g)});
+  ware(g,r.w,2.85,[.25,-.02,-.27]);
+  hindernis(r.x,r.z,3.1,1);schild(w.n,'#fff',r.x,2.45,r.z)}
+// volle Wandregale
+['saft','dosen','suess','milch'].forEach((typ,i)=>{const g=new THREE.Group();g.position.set(-8.6,0,-4+i*2.7);g.rotation.y=Math.PI/2;scene.add(g);
+  [.25,.9,1.55].forEach(y=>block(2.6,.05,.45,0xf7f7f7,0,y,0,g));ware(g,typ,2.5,[.08]);hindernis(-8.6,-4+i*2.7,.5,2.6)});
+// Waren und Bildschirm an der Kasse
+[0xffd60a,0xef233c,0x22c55e,0x2196f3].forEach((f,i)=>block(.25,.22+i%2*.12,.25,f,5.9,1.2+i%2*.06,3.1+i*.27));
+block(.06,.4,.55,0x17191f,6.3,1.55,2.55);block(.02,.32,.47,0x4cc9f0,6.26,1.55,2.55);
+
+// Deckenträger, Kartons, Einkaufswagen, Hängeschilder
+for(let z=-6;z<=6;z+=2)block(17.8,.12,.12,0x1d1f24,0,3.14,z).castShadow=false;
+[[8.3,-4.6,.7],[8.3,-3.9,.55],[8.35,-4.5,.45,.7]].forEach(([x,z,a,y])=>{block(a,a,a,0xb98a55,x,(y||0)+a/2,z);block(a+.01,.08,a+.01,0xd9b98a,x,(y||0)+a/2,z)});
+[5.6,6.5].forEach(z=>{const x=-4.6-(z-5.6);for(let i=0;i<4;i++){block(.6,.03,.03,0xc9d1da,x,.6+i*.13,z-.4);block(.6,.03,.03,0xc9d1da,x,.6+i*.13,z+.4);[-.3,.3].forEach(a=>block(.03,.03,.8,0xc9d1da,x+a,.6+i*.13,z))}
+  [-.27,.27].forEach(a=>[-.35,.35].forEach(b=>{block(.04,.55,.04,0x8d96a3,x+a,.35,z+b);kugel(.07,0x17191f,x+a,.07,z+b)}));block(.7,.06,.06,0xd62839,x,1.08,z+.46);hindernis(x,z,.75,.95)});
+schild('Obst & Frisches','#7ee08a',-4,2.85,1.6);schild('Angebote','#ff9db5',4,2.85,-2.2);
+
+/* ===== 4 Figuren ===== */
+const gesichter={};
+function gesicht(h){return gesichter[h]||(gesichter[h]=new THREE.MeshStandardMaterial({roughness:.65,map:leinwand(512,256,g=>{
+  g.fillStyle=h;g.fillRect(0,0,512,256);
+  for(const x of[101,155]){g.fillStyle='#fff';g.beginPath();g.ellipse(x,120,11,6,0,0,7);g.fill();g.fillStyle='#3b2416';g.beginPath();g.arc(x,120,5,0,7);g.fill();g.fillStyle='#000';g.beginPath();g.arc(x,120,2.5,0,7);g.fill();g.strokeStyle='#4a2f1d';g.lineWidth=4;g.beginPath();g.moveTo(x-14,108);g.quadraticCurveTo(x,101,x+14,108);g.stroke()}
+  g.strokeStyle='#a4474a';g.lineWidth=6;g.lineCap='round';g.beginPath();g.moveTo(112,166);g.quadraticCurveTo(128,174,144,166);g.stroke()})}))}
+function figur(shirt,hose,haar){
+  const g=new THREE.Group();scene.add(g);const n=Math.random()*3|0,haut=['#f1c7a3','#c98e66','#8d5a3b'][n],hf=[0xf1c7a3,0xc98e66,0x8d5a3b][n];
+  const teil=(eltern,y,l,r1,r2,c)=>{const p=new THREE.Group();p.position.y=y;eltern.add(p);rund(r1,r2,l,c,0,-l/2,0,p);kugel(r1,c,0,0,0,p);kugel(r2,c,0,-l,0,p);return p};
+  g.beine=[-1,1].map(i=>{const o=teil(g,.92,.44,.095,.07,hose);o.position.x=i*.1;o.knie=teil(o,-.44,.42,.07,.05,hose);kugel(.07,0x22232a,0,-.45,.05,o.knie).scale.set(1,.7,1.9);return o});
+  const torso=form(new THREE.LatheGeometry([[0,0],[.17,0],[.15,.16],[.19,.38],[.22,.5],[.17,.58],[.06,.63]].map(([x,y])=>new THREE.Vector2(x,y)),20),shirt,0,.89,0,g);torso.scale.z=.65;
+  rund(.175,.175,.07,0x2a2b31,0,.92,0,g).scale.z=.67;
+  g.arme=[-1,1].map(i=>{const o=teil(g,1.4,.3,.065,.048,shirt);o.position.x=i*.25;o.rotation.z=i*.08;const u=teil(o,-.3,.28,.045,.033,hf);u.rotation.x=-.15;kugel(.045,hf,0,-.32,0,u).scale.set(.7,1.3,1);return o});
+  rund(.055,.065,.12,hf,0,1.55,0,g);
+  const kopf=form(new THREE.SphereGeometry(.14,32,24),gesicht(haut),0,1.71,0,g);kopf.scale.set(.95,1.15,1);
+  form(new THREE.ConeGeometry(.022,.06,8),hf,0,1.69,.145,g).rotation.x=.5;
+  [-.135,.135].forEach(x=>kugel(.03,hf,x,1.71,0,g).scale.x=.5);
+  const kappe=form(new THREE.SphereGeometry(.152,24,14,0,Math.PI*2,0,Math.PI*.5),haar,0,1.735,-.012,g);kappe.scale.set(.98,1.12,1.04);kappe.rotation.x=-.42;
+  if(Math.random()<.5){kugel(.13,haar,0,1.65,-.06,g).scale.set(1.05,1.35,.65)}
+  return g}
+function schwingen(f,an,t){const a=an?Math.sin(t*7)*.5:0;f.beine.forEach((b,i)=>{const w=i?-a:a;b.rotation.x=w;b.knie.rotation.x=Math.max(0,w)*1.3;f.arme[i].rotation.x=-w*.7})}
+function gehe(f,ziel,v,dt){const dx=ziel[0]-f.position.x,dz=ziel[1]-f.position.z,d=Math.hypot(dx,dz);if(d<=v*dt){f.position.set(ziel[0],0,ziel[1]);return true}f.position.x+=dx/d*v*dt;f.position.z+=dz/d*v*dt;f.rotation.y=Math.atan2(dx,dz);return false}
+const spieler=new THREE.Object3D();spieler.position.set(0,0,3);let yaw=0,pitch=-.12;
+const kassierer=figur(0x2fbf71,0x333a4d,0x222222);kassierer.position.set(7.3,0,3);kassierer.rotation.y=-Math.PI/2;
+schild('Kasse','#bfe0ff',6.6,2.6,3);
+
+/* ===== 5 Kunden ===== */
+const kunden=[],schlange=[];let spawn=1,bedient=0;
+function neuerKunde(){
+  const zufall=a=>a[Math.random()*a.length|0];
+  const r=zufall(aktiv),gang=r.z<-2?-3.6:r.z<2?1:4.9;
+  const f=figur(zufall([0xffc93c,0x9b6bff,0x35c4d0,0xff8fb1,0xf2f2f2]),zufall([0x44506b,0x6b4a3a]),zufall([0x222222,0xa8632c,0xf0d060]));
+  f.position.set(0,0,10);
+  kunden.push({f,preis:WAREN[r.w].p,zustand:'hin',warte:1.2,weg:[[0,7.5],[4.5,5.5],[4.5,gang],[r.x,gang]]})}
+function kundenSchritt(dt,t){
+  spawn-=dt;if(spawn<=0&&kunden.length<2+aktiv.length/2+S.werbung*3){neuerKunde();spawn=2.2/(1+S.werbung*.7)}
+  for(let i=kunden.length-1;i>=0;i--){const k=kunden[i];let läuft=false;
+    if(k.weg.length){läuft=true;if(gehe(k.f,k.weg[0],2.6,dt))k.weg.shift()}
+    else if(k.zustand==='hin'){k.f.rotation.y=Math.PI;k.warte-=dt;if(k.warte<=0){k.zustand='kasse';schlange.push(k);k.weg=[[4.5,k.f.position.z]]}}
+    else if(k.zustand==='raus'){scene.remove(k.f);k.f.traverse(o=>o.geometry&&o.geometry.dispose());kunden.splice(i,1);continue}
+    else{const n=schlange.indexOf(k);läuft=!gehe(k.f,[4.8,3+n*1.1],2.6,dt);
+      if(!läuft){k.f.rotation.y=n?Math.PI:Math.PI/2;
+        if(!n){bedient+=dt;if(bedient>(S.flink?.45:1.1)){bedient=0;schlange.shift();S[S.helfer?'geld':'kasse']+=Math.round(k.preis*(1+S.preis*.5));k.zustand='raus';k.weg=[[3.5,5],[0,7.5],[0,11]];speichern()}}}}
+    schwingen(k.f,läuft,t+i)}}
+
+/* ===== 6 Bodenflächen ===== */
+function fläche(x,z,farbe){return form(new THREE.CylinderGeometry(1,1,.04,40),new THREE.MeshStandardMaterial({color:lin(farbe),emissive:lin(farbe),emissiveIntensity:.35}),x,.03,z)}
+const drauf=(x,z)=>Math.hypot(spieler.position.x-x,spieler.position.z-z)<1.1;
+fläche(7.3,5.7,0xffd21f);const kassenSchild=schild('','#ffe57a',7.3,1.8,5.7);
+let angebot=null,stehen=0;
+function neuesAngebot(){
+  const r=REGALE[S.regale];if(!r||!r.preis)return;
+  angebot={r,m:fläche(r.x,r.z,0x35d065),s:schild(WAREN[r.w].n+' '+r.preis+' $','#8ff0a8',r.x,1.7,r.z)}}
+REGALE.slice(0,S.regale).forEach(regal);REGALE.slice(6,6+S.neu).forEach(regal);neuesAngebot();
+function flächenSchritt(dt){
+  if(S.kasse&&drauf(7.3,5.7)){S.geld+=S.kasse;S.kasse=0;speichern()}
+  if(!angebot)return;const{r,m,s}=angebot;
+  stehen=drauf(r.x,r.z)&&S.geld>=r.preis?stehen+dt:0;
+  m.scale.x=m.scale.z=1+stehen*.4;
+  if(stehen>.6){S.geld-=r.preis;S.regale++;stehen=0;scene.remove(m,s);angebot=null;
+    spieler.position.z=r.z+1.9;yaw=0;regal(r);neuesAngebot();speichern();sag('Neues Regal gekauft!')}}
+
+/* ===== 7 Steuerung ===== */
+let infoZeit=6,start=null,rx=0,ry=0;const tasten={};
+function sag(t){$('info').textContent=t;$('info').style.display='block';infoZeit=3}
+const c=ren.domElement,stick=$('stick'),knob=$('knob');let blick=null;
+c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);
+  if(e.clientX<innerWidth/2&&!start){start={id:e.pointerId,x:e.clientX,y:e.clientY};stick.style.cssText=`display:block;left:${e.clientX}px;top:${e.clientY}px`}
+  else if(!blick)blick={id:e.pointerId,x:e.clientX,y:e.clientY}});
+c.addEventListener('pointermove',e=>{
+  if(start&&e.pointerId===start.id){let x=(e.clientX-start.x)/50,y=(e.clientY-start.y)/50;const l=Math.max(1,Math.hypot(x,y));rx=x/l;ry=y/l;knob.style.transform=`translate(${rx*35}px,${ry*35}px)`}
+  if(blick&&e.pointerId===blick.id){yaw-=(e.clientX-blick.x)*.006;pitch=Math.max(-1,Math.min(.8,pitch-(e.clientY-blick.y)*.005));blick.x=e.clientX;blick.y=e.clientY}});
+function los(e){if(!e||(blick&&e.pointerId===blick.id))blick=null;if(e&&(!start||e.pointerId!==start.id))return;start=null;rx=ry=0;stick.style.display='none';knob.style.transform=''}
+c.addEventListener('pointerup',los);c.addEventListener('pointercancel',los);addEventListener('blur',()=>{los();for(const k in tasten)tasten[k]=0});
+addEventListener('keydown',e=>tasten[e.key]=1);addEventListener('keyup',e=>tasten[e.key]=0);
+const frei=(x,z)=>x>-12&&x<15&&z>-9&&z<13&&!wände.some(w=>Math.abs(x-w.x)<w.w+.35&&Math.abs(z-w.z)<w.d+.35);
+let sicher=0,aus=false;
+$('neu').onclick=()=>{if(!sicher){sicher=1;$('neu').textContent='Wirklich alles löschen?';setTimeout(()=>{sicher=0;$('neu').textContent='Neu starten'},3000);return}aus=true;try{localStorage.removeItem(KEY)}catch(e){}location.reload()};
+addEventListener('pagehide',()=>{if(!aus)speichern()});
+
+function stuhl(){const x=11.8,z=-4.75;block(.62,.12,.6,0x1f2533,x,.55,z);block(.6,.75,.1,0x2563eb,x,1,z+.32);[-.34,.34].forEach(a=>block(.08,.06,.45,0x111318,x+a,.75,z));rund(.05,.05,.45,0x9aa3ad,x,.3,z);[0,1,2].forEach(i=>block(.7,.05,.07,0x111318,x,.07,z).rotation.y=i*Math.PI/3)}
+if(S.stuhl)stuhl();
+/* ===== Computer: neue Upgrades hier ergänzen ===== */
+const UP=[['neu','🥤','Neue Warenart',[150,300],'Getränke, dann Süßes'],['preis','🏷️','Bessere Preise',[100,250,500],'+50 % Einnahmen'],['flink','⚡','Profi-Kassierer',[120],'Kassiert viel schneller'],['werbung','📣','Werbung',[80,200],'Mehr Kunden'],['helfer','💼','Geld-Helfer',[250],'Geld direkt aufs Konto'],['stuhl','🪑','Bürostuhl',[40],'Für deinen Schreibtisch']];
+function pcZeigen(){const l=$('liste');l.textContent='';$('konto').textContent=S.geld+' $';
+  UP.forEach(([k,bild,n,preise,info])=>{const d=document.createElement('div'),p=preise[S[k]];d.className='karte';
+    d.innerHTML=`<i>${bild}</i><b>${n}</b><small>${info}</small><small>${'●'.repeat(S[k])+'○'.repeat(preise.length-S[k])}</small>`;
+    const b=document.createElement('button');b.textContent=p?p+' $':'✓ Gekauft';b.disabled=!p||S.geld<p;
+    b.onclick=()=>{S.geld-=p;S[k]++;if(k==='neu')regal(REGALE[5+S.neu]);if(k==='stuhl')stuhl();speichern();pcZeigen()};d.appendChild(b);l.appendChild(d)});
+  $('pc').style.display='flex'}
+$('zu').onclick=()=>$('pc').style.display='none';
+$('auf').onclick=()=>{los();for(const k in tasten)tasten[k]=0;pcZeigen()};
+
+/* ===== 8 Spielschleife ===== */
+let zuletzt=0,amPC=false;
+function bild(ms){
+  const t=ms/1000,dt=Math.min(.05,t-zuletzt);zuletzt=t;
+  yaw+=((tasten.ArrowLeft||0)-(tasten.ArrowRight||0))*2*dt;
+  const x=rx+(tasten.d||0)-(tasten.a||0),z=ry+(tasten.s||tasten.ArrowDown||0)-(tasten.w||tasten.ArrowUp||0),l=Math.max(1,Math.hypot(x,z)),p=spieler.position;
+  const si=Math.sin(yaw),co=Math.cos(yaw),nx=p.x+(co*x+si*z)/l*4*dt,nz=p.z+(co*z-si*x)/l*4*dt;
+  if(frei(nx,p.z))p.x=nx;if(frei(p.x,nz))p.z=nz;
+  kundenSchritt(dt,t);flächenSchritt(dt);
+  const nah=Math.hypot(p.x-11.8,p.z+4.8)<1.3;if(nah!==amPC)$('auf').style.display=nah?'block':'none';amPC=nah;
+  if(infoZeit>0&&(infoZeit-=dt)<=0)$('info').style.display='none';
+  $('geld').textContent=S.geld+' $';kassenSchild.setze(S.kasse+' $');
+  cam.position.set(p.x,1.7,p.z);cam.rotation.set(pitch,yaw,0);
+  ren.render(scene,cam);requestAnimationFrame(bild)}
+requestAnimationFrame(bild);
+</script>
+</body>
+</html>
